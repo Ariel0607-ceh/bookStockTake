@@ -52,6 +52,44 @@ try { books = JSON.parse(localStorage.getItem('books')) || []; } catch {}
 const save = () => { try { localStorage.setItem('books', JSON.stringify(books)); } catch {} };
 const say = t => $('status').textContent = t;
 
+// Known titles for books the online lookup misses; typed titles are remembered too
+let known = {
+  '9789672437161': 'Politik Untuk Pemula',
+  '9789672437000': 'Dunia Tanpa Tembok 3',
+  '9789671539408': 'Dunia Tanpa Tembok I',
+  '9789672437406': 'Kitab Tamadun Cina',
+  '9786299807940': 'Palestin: Dari Sungai ke Segara',
+  '9789671652893': 'Kitab Tamadun Melayu',
+  '9789672437826': 'Kitab Tamadun Melayu II',
+  '9789671734407': 'Kitab Tamadun Islam',
+  '9789672437369': 'Kitab Tamadun Jepun',
+  '9789672437253': 'Kitab Tamadun Rom',
+  '9789672437567': 'Kitab Tamadun Yahudi',
+  '9789672437628': 'Kitab Tamadun Eropah',
+  '9789672437604': 'Kitab Tamadun Korea',
+  '9789672437857': 'Kitab Tamadun Mesir Purba',
+  '9786299597872': 'Kitab Tamadun Mesoamerika',
+  '9786297870014': 'Kitab Tamadun Uthmaniyah',
+  '9789672437819': 'Tamadun Untuk Pemula',
+  '9786299807964': 'AI Untuk Pemula',
+  '9786299555117': 'Adikuasa: Merebut Order Dunia',
+  '9789672437994': 'Sengoku: Dinasti Para Samurai',
+  '9789672437840': 'Berakal Dalam Beragama',
+  '9789672437413': 'Putin: Tsar Moden Russia',
+  '9789671734414': 'Malaysia Military Power II',
+  '9789671652848': 'Perjuangan Sungai Batu',
+  '9789672437185': 'Penerbangan Terakhir MH370 & MH17',
+  '9789672437338': 'Politik Lama Politik Baharu',
+  '9789672437420': 'Mughal: Mutiara Islam di India',
+  '9789672437376': 'Genesis II: Sapien & Neo-Manusia' };
+try { Object.assign(known, JSON.parse(localStorage.getItem('titles'))); } catch {}
+books.forEach(b => b.title ||= known[b.isbn] || '');
+const remember = (isbn, title) => {
+  if (!title) return;
+  known[isbn] = title;
+  try { localStorage.setItem('titles', JSON.stringify(known)); } catch {}
+};
+
 function render() {
   $('list').innerHTML = '';
   books.forEach((b, i) => {
@@ -63,8 +101,17 @@ function render() {
     qty.value = b.qty;
     el.querySelector('.isbn').textContent = b.isbn;
     title.oninput = () => { b.title = title.value; save(); };
+    title.onchange = () => { remember(b.isbn, b.title); if (b.title) el.querySelector('a')?.remove(); };
     qty.oninput = () => { b.qty = Math.max(0, parseInt(qty.value) || 0); save(); };
     el.querySelector('button').onclick = () => { books.splice(i, 1); save(); render(); };
+    if (!b.title) {
+      const a = document.createElement('a');
+      a.href = 'https://www.google.com/search?q=' + b.isbn;
+      a.target = '_blank'; a.rel = 'noopener';
+      a.textContent = 'Search this ISBN on Google';
+      a.style.color = 'var(--accent)';
+      el.append(a);
+    }
     $('list').append(el);
   });
 }
@@ -93,7 +140,7 @@ async function addBook(raw) {
   books.unshift(book);
   save(); render();
   say('Looking up ' + isbn + '…');
-  const title = await findTitle(isbn);
+  const title = known[isbn] || await findTitle(isbn);
   if (!book.title) book.title = title;
   save(); render();
   say(title ? 'Added: ' + title : 'Title not found, type it in');
