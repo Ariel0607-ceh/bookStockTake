@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Book Stock Scanner</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/html5-qrcode/2.3.8/html5-qrcode.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<style>
+:root{--bg:#eef2f0;--card:#fff;--ink:#16312b;--muted:#5d716b;--line:#c9d6d1;--accent:#0f6b55;--on:#fff;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#0f1c19;--card:#172824;--ink:#e6f0ec;--muted:#9db3ac;--line:#2e453f;--accent:#58c7a6;--on:#08221a;color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,sans-serif}
+main{max-width:640px;margin:auto;padding:16px}
+h1{font:700 1.6rem Georgia,serif;margin:4px 0 12px}
+button,input{font:inherit;border-radius:8px;border:1px solid var(--line);padding:10px;color:var(--ink);background:var(--card)}
+button{cursor:pointer}
+.primary{background:var(--accent);color:var(--on);border-color:var(--accent);font-weight:600}
+.row{display:flex;gap:8px;margin-bottom:8px}
+.row>input{flex:1;min-width:0}
+#reader:not(:empty){margin-bottom:8px;border-radius:8px;overflow:hidden}
+#status{color:var(--muted);min-height:1.5em;margin:4px 0 8px}
+.book{background:var(--card);border-left:6px solid var(--accent);border-radius:8px;padding:10px;margin-bottom:8px}
+.book input.title{width:100%;font-weight:600}
+.meta{display:flex;align-items:center;gap:8px;margin-top:8px}
+.isbn{flex:1;color:var(--muted);font-variant-numeric:tabular-nums}
+.qty{width:80px;text-align:center}
+</style>
+</head>
+<body>
+<main>
+  <h1>Book stock scanner</h1>
+  <div class="row">
+    <button class="primary" id="cam">Start camera</button>
+  </div>
+  <div id="reader"></div>
+  <div class="row">
+    <input id="code" inputmode="numeric" placeholder="Type ISBN or use USB scanner" aria-label="ISBN">
+    <button id="add">Add</button>
+  </div>
+  <p id="status" role="status"></p>
+  <div id="list"></div>
+  <div class="row">
+    <button class="primary" id="export">Export to Excel</button>
+    <button id="clear">Clear list</button>
+  </div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let books = [];
+try { books = JSON.parse(localStorage.getItem('books')) || []; } catch {}
+const save = () => { try { localStorage.setItem('books', JSON.stringify(books)); } catch {} };
+const say = t => $('status').textContent = t;
+
+function render() {
+  $('list').innerHTML = '';
+  books.forEach((b, i) => {
+    const el = document.createElement('div');
+    el.className = 'book';
+    el.innerHTML = '<input class="title" aria-label="Title" placeholder="Type the title"><div class="meta"><span class="isbn"></span><label>Qty <input class="qty" type="number" min="0" inputmode="numeric"></label><button aria-label="Remove book">✕</button></div>';
+    const title = el.querySelector('.title'), qty = el.querySelector('.qty');
+    title.value = b.title;
+    qty.value = b.qty;
+    el.querySelector('.isbn').textContent = b.isbn;
+    title.oninput = () => { b.title = title.value; save(); };
+    qty.oninput = () => { b.qty = Math.max(0, parseInt(qty.value) || 0); save(); };
+    el.querySelector('button').onclick = () => { books.splice(i, 1); save(); render(); };
+    $('list').append(el);
+  });
+}
+
+async function getJSON(url) {
+  try { const r = await fetch(url); return r.ok ? await r.json() : null; } catch { return null; }
+}
+async function findTitle(isbn) {
+  const g = await getJSON('https://www.googleapis.com/books/v1/volumes?q=isbn:' + isbn);
+  if (g?.items?.[0]) return g.items[0].volumeInfo.title;
+  const o = await getJSON(`https://openlibrary.org/api/books?bibkeys=ISBN:${isbn}&format=json&jscmd=data`);
+  return o?.['ISBN:' + isbn]?.title || '';
+}
+
+async function addBook(raw) {
+  const isbn = raw.replace(/[^0-9Xx]/g, '').toUpperCase();
+  if (!/^(97[89]\d{10}|\d{9}[\dX])$/.test(isbn)) return say('Not an ISBN: ' + raw);
+  navigator.vibrate?.(100);
+  let book = books.find(b => b.isbn === isbn);
+  if (book) {
+    book.qty++;
+    save(); render();
+    return say(`Already listed, qty is now ${book.qty}`);
+  }
+  book = { isbn, title: '', qty: 1 };
+  books.unshift(book);
+  save(); render();
+  say('Looking up ' + isbn + '…');
+  const title = await findTitle(isbn);
+  if (!book.title) book.title = title;
+  save(); render();
+  say(title ? 'Added: ' + title : 'Title not found, type it in');
+}
+
+const manual = () => { if ($('code').value) { addBook($('code').value); $('code').value = ''; } };
+$('add').onclick = manual;
+$('code').onkeydown = e => { if (e.key === 'Enter') manual(); };
+
+let scanner, last = '', lastAt = 0;
+$('cam').onclick = async () => {
+  $('cam').disabled = true;
+  try {
+    if (scanner) {
+      await scanner.stop(); scanner.clear(); scanner = null;
+      $('cam').textContent = 'Start camera';
+    } else {
+      const s = new Html5Qrcode('reader', { formatsToSupport: [Html5QrcodeSupportedFormats.EAN_13] });
+      await s.start({ facingMode: 'environment' }, { fps: 10, qrbox: { width: 260, height: 130 } }, code => {
+        const now = Date.now();
+        const repeat = code === last && now - lastAt < 2000;
+        last = code; lastAt = now;   // same book held in view counts once
+        if (!repeat) addBook(code);
+      });
+      scanner = s;
+      $('cam').textContent = 'Stop camera';
+    }
+  } catch (e) {
+    say('Camera blocked. Open this page over https and allow camera access.');
+  }
+  $('cam').disabled = false;
+};
+
+$('export').onclick = () => {
+  if (!books.length) return say('Scan a book first');
+  const ws = XLSX.utils.aoa_to_sheet([['ISBN', 'Title', 'Qty'], ...books.map(b => [b.isbn, b.title, b.qty])]);
+  ws['!cols'] = [{ wch: 16 }, { wch: 50 }, { wch: 8 }];
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'Books');
+  XLSX.writeFile(wb, 'book-list.xlsx');
+};
+
+$('clear').onclick = e => {
+  const b = e.target;
+  if (b.textContent === 'Clear list') {
+    b.textContent = 'Tap again to clear';
+    setTimeout(() => b.textContent = 'Clear list', 3000);
+  } else {
+    books = []; save(); render(); b.textContent = 'Clear list';
+  }
+};
+render();
+</script>
+</body>
+</html>
